@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: build-windows-loom
@@ -70,7 +71,22 @@ jobs:
         working-directory: tg
         env:
           TELEGRAM_ENGINE: C:\e
-        run: python -B tools/package-app/package.py --tree packages/TelegramHost --setup --jobs 4 Telegram-windows-x86_64
+        run: |
+          $ErrorActionPreference = 'Continue'
+          python -B tools/package-app/package.py --tree packages/TelegramHost --setup --jobs 4 Telegram-windows-x86_64 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
+
+      - name: Report failure as issue
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tail = if (Test-Path tg/build.log) { (Get-Content tg/build.log -Tail 300) -join "`n" } else { 'no build.log' }
+          if ($tail.Length -gt 55000) { $tail = $tail.Substring($tail.Length - 55000) }
+          $body = "Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}`n`n``````text`n$tail`n``````"
+          Set-Content -Path issue-body.md -Value $body -Encoding utf8
+          gh issue create --repo ${{ github.repository }} --title "Windows build failure (run ${{ github.run_id }})" --body-file issue-body.md
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
