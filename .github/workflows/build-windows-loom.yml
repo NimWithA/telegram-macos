@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   issues: write
 
 concurrency:
@@ -81,6 +81,33 @@ jobs:
           git -C submodules/telegram-ios submodule update --init -- \
             third-party/mtproto-engine third-party/td/td
 
+      - name: Patch upstream compile error (prioritizesScrollFrames)
+        shell: pwsh
+        run: |
+          # Upstream loom references LoomView.prioritizesScrollFrames, which the
+          # pinned Loom submodule does not provide (run 52619857997 failed on
+          # exactly this, the only Swift error). Remove those assignment lines.
+          $hits = Get-ChildItem tg\packages -Recurse -Filter *.swift | Select-String -SimpleMatch 'prioritizesScrollFrames'
+          foreach ($group in ($hits | Group-Object Path)) {
+            Write-Host "Patching $($group.Name)"
+            $lines = Get-Content $group.Name | Where-Object { $_ -notmatch 'prioritizesScrollFrames' }
+            Set-Content -Path $group.Name -Value $lines -Encoding utf8
+          }
+          $left = Get-ChildItem tg\packages -Recurse -Filter *.swift | Select-String -SimpleMatch 'prioritizesScrollFrames'
+          if ($left) { throw 'prioritizesScrollFrames still present after patch' }
+          Write-Host 'Patch applied; no prioritizesScrollFrames references left.'
+
+      - name: Cache engine and Swift build
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: |
+            C:\e
+            tg/packages/TelegramHost/.build
+          key: windows-loom-${{ hashFiles('tg/packages/TelegramHost/Package.resolved') }}
+          restore-keys: |
+            windows-loom-
+
       - name: Build and package (release, zip + setup)
         shell: pwsh
         working-directory: tg
@@ -91,8 +118,18 @@ jobs:
           python -B tools/package-app/package.py --tree packages/TelegramHost --setup --jobs 4 Telegram-windows-x86_64 2>&1 | Tee-Object -FilePath build.log
           exit $LASTEXITCODE
 
-      - name: Report failure as issue
+      - name: Upload build log (on failure)
         if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-log
+          path: tg/build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Report failure (summary + issue)
+        if: failure()
+        continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,8 +137,22 @@ jobs:
           $tail = if (Test-Path tg/build.log) { (Get-Content tg/build.log -Tail 300) -join "`n" } else { 'no build.log' }
           if ($tail.Length -gt 55000) { $tail = $tail.Substring($tail.Length - 55000) }
           $body = "Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}`n`n``````text`n$tail`n``````"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "## Build failure (run ${{ github.run_id }})`n`n``````text`n$tail`n``````" -Encoding utf8
           Set-Content -Path issue-body.md -Value $body -Encoding utf8
           gh issue create --repo ${{ github.repository }} --title "Windows build failure (run ${{ github.run_id }})" --body-file issue-body.md
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Could not create issue (Issues may be disabled on this fork); see job summary and build-log artifact instead." }
+          # Push the log tail to a dedicated branch so it can be read without login.
+          $logDir = Join-Path $env:RUNNER_TEMP 'failure-log'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          if (Test-Path tg/build.log) { (Get-Content tg/build.log -Tail 2000) | Set-Content -Path (Join-Path $logDir 'build.log') -Encoding utf8 }
+          Push-Location $logDir
+          git init -q
+          git config user.name 'github-actions'
+          git config user.email 'actions@github.com'
+          git add build.log
+          git commit -qm "Build failure log (run ${{ github.run_id }})"
+          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/${{ github.repository }}.git" HEAD:build-failure-log
+          Pop-Location
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
