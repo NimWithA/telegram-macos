@@ -37,16 +37,20 @@ jobs:
           swift-build: 6.4.4-RELEASE
           installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
 
-      - name: Install Meson, NASM, GNU Make
+      - name: Install Meson, NASM, GNU Make, Ninja
         shell: pwsh
-        run: choco install -y --no-progress meson nasm make
+        run: choco install -y --no-progress meson nasm make ninja
 
       - name: Tool versions
         shell: pwsh
         run: |
-          swift --version; rustc -vV; cmake --version; ninja --version
-          meson --version; nasm -v; make --version; python --version
+          $ErrorActionPreference = 'Continue'
+          foreach ($c in @('swift --version', 'rustc -vV', 'cmake --version', 'ninja --version', 'meson --version', 'nasm -v', 'make --version', 'python --version')) {
+            Write-Host "== $c"
+            try { Invoke-Expression $c } catch { Write-Host "MISSING/FAILED: $c ($($_.Exception.Message))" }
+          }
           Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
+          exit 0
 
       - name: Submodules
         shell: bash
