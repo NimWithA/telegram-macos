@@ -40,7 +40,22 @@ jobs:
 
       - name: Install Meson, NASM, GNU Make, Ninja
         shell: pwsh
-        run: choco install -y --no-progress meson nasm make ninja
+        run: |
+          choco install -y --no-progress nasm make ninja
+          python -m pip install --quiet meson
+          foreach ($p in @('C:\Program Files\NASM', 'C:\ProgramData\chocolatey\bin')) {
+            if (Test-Path $p) {
+              Add-Content -Path $env:GITHUB_PATH -Value $p
+              $env:PATH = "$p;$env:PATH"
+            }
+          }
+          foreach ($tool in @('meson', 'nasm', 'make', 'ninja')) {
+            $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+            if (-not $cmd) { throw "$tool not on PATH after install" }
+            Write-Host "$tool -> $($cmd.Source)"
+          }
+          meson --version
+          nasm -v
 
       - name: Tool versions
         shell: pwsh
