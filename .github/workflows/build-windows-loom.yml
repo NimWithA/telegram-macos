@@ -1,0 +1,88 @@
+name: Build Telegram (loom) for Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-loom
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 350
+    steps:
+      - name: Git settings (symlinks, long paths)
+        shell: pwsh
+        run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: Check out upstream loom
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: loom
+          path: tg
+          persist-credentials: false
+
+      - name: Install Swift 6.4.4 (NoAsserts)
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # main, 2026-10-29 (upstream pin)
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+
+      - name: Install Meson, NASM, GNU Make
+        shell: pwsh
+        run: choco install -y --no-progress meson nasm make
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          swift --version; rustc -vV; cmake --version; ninja --version
+          meson --version; nasm -v; make --version; python --version
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
+
+      - name: Submodules
+        shell: bash
+        working-directory: tg
+        run: |
+          set -euo pipefail
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init -- \
+            packages/Loom third-party/widget-sandbox submodules/tlottie submodules/tinyasr \
+            submodules/libprisma submodules/tg_owt submodules/tgcalls
+          git clone --filter=blob:none --single-branch --branch loom-macos-pin \
+            https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- \
+            third-party/mtproto-engine third-party/td/td
+
+      - name: Build and package (release, zip + setup)
+        shell: pwsh
+        working-directory: tg
+        env:
+          TELEGRAM_ENGINE: C:\e
+        run: python -B tools/package-app/package.py --tree packages/TelegramHost --setup --jobs 4 Telegram-windows-x86_64
+
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Telegram-windows-x86_64
+          path: |
+            tg/Telegram-windows-x86_64.zip
+            tg/Telegram-windows-x86_64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload symbols (optional, for crash reports)
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Telegram-windows-x86_64-symbols
+          path: tg/Telegram-windows-x86_64-symbols
+          if-no-files-found: ignore
+          retention-days: 14
