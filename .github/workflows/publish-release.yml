@@ -1,0 +1,54 @@
+name: Publish Windows build to Releases
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52706286384 --repo ${{ github.repository }} \
+            --name Telegram-windows-x86_64 --dir dist
+          ls -lh dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          Unofficial Windows x64 build of Telegram's cross-platform (loom) client,
+          built from TelegramMessenger/telegram-macos@loom via GitHub Actions.
+
+          ⚠️ Experimental: this is a development version with many bugs.
+          Not suitable for everyday use yet.
+
+          - `Telegram-windows-x86_64-setup.exe` — installer
+          - `Telegram-windows-x86_64.zip` — portable version
+
+          Important:
+          - The app connects to Telegram's TEST servers by default.
+            To use your real account, launch it with the `--production` flag, e.g.:
+            `Telegram.exe --production`
+            If you already opened it without the flag, close it fully (including
+            the tray icon) and delete `%APPDATA%\Telegram Desktop Loom` first.
+          - The files are not code-signed, so Windows SmartScreen will warn.
+            Choose "More info" → "Run anyway".
+          EOF
+          TAG=windows-loom-2026-12-30
+          if gh release view "$TAG" --repo ${{ github.repository }} >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo ${{ github.repository }} --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo ${{ github.repository }} \
+              --title "Telegram (loom) for Windows x64 — unofficial build" \
+              --notes-file notes.md \
+              --prerelease
+          fi
