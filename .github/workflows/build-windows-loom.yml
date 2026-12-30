@@ -84,18 +84,32 @@ jobs:
       - name: Patch upstream compile error (prioritizesScrollFrames)
         shell: pwsh
         run: |
-          # Upstream loom references LoomView.prioritizesScrollFrames, which the
-          # pinned Loom submodule does not provide (run 52619857997 failed on
-          # exactly this, the only Swift error). Remove those assignment lines.
-          $hits = Get-ChildItem tg\packages -Recurse -Filter *.swift | Select-String -SimpleMatch 'prioritizesScrollFrames'
+          # Upstream loom assigns LoomView.prioritizesScrollFrames, which the
+          # pinned Loom submodule does not provide on LoomView (run 52619857997
+          # failed on exactly this, the only Swift error). Remove ONLY those
+          # member-assignment lines in the Telegram packages.
+          # Do NOT touch packages\Loom itself: run 52639661051 failed because an
+          # earlier, broader version of this patch also deleted Loom's own
+          # `var prioritizesScrollFrames` and the `nativeScroll` computed
+          # property derived from it in FrameClock.swift, leaving
+          # `cannot find 'nativeScroll' in scope`.
+          $loomRoot = (Resolve-Path 'tg\packages\Loom').Path
+          $files = Get-ChildItem tg\packages -Recurse -Filter *.swift |
+            Where-Object { -not $_.FullName.StartsWith($loomRoot, [StringComparison]::OrdinalIgnoreCase) }
+          $hits = $files | Select-String -Pattern '\.prioritizesScrollFrames\s*='
           foreach ($group in ($hits | Group-Object Path)) {
             Write-Host "Patching $($group.Name)"
-            $lines = Get-Content $group.Name | Where-Object { $_ -notmatch 'prioritizesScrollFrames' }
+            $lines = Get-Content $group.Name | Where-Object { $_ -notmatch '\.prioritizesScrollFrames\s*=' }
             Set-Content -Path $group.Name -Value $lines -Encoding utf8
           }
-          $left = Get-ChildItem tg\packages -Recurse -Filter *.swift | Select-String -SimpleMatch 'prioritizesScrollFrames'
-          if ($left) { throw 'prioritizesScrollFrames still present after patch' }
-          Write-Host 'Patch applied; no prioritizesScrollFrames references left.'
+          $left = $files | Select-String -Pattern '\.prioritizesScrollFrames\s*='
+          if ($left) { throw 'prioritizesScrollFrames assignment still present after patch' }
+          # Safeguard: Loom's own definition must survive untouched.
+          $frameClock = 'tg\packages\Loom\Sources\LoomUI\Portable\FrameClock.swift'
+          if ((Test-Path $frameClock) -and -not (Select-String -Path $frameClock -SimpleMatch 'var prioritizesScrollFrames' -Quiet)) {
+            throw 'Loom FrameClock definition was modified by the patch; aborting'
+          }
+          Write-Host 'Patch applied to Telegram packages only; Loom submodule untouched.'
 
       - name: Cache engine and Swift build
         uses: actions/cache@v4
